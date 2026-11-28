@@ -18,21 +18,46 @@ const BAND = {
   },
 } as const
 
-test('the band shows the context fill after session start', async ($, on) => {
+test('off the terminal the band shows the context fill', async ($, on) => {
   on('command.register', () => ({ value: { command: 'ctx' } }))
   on('session.usage', () => ({ value: USAGE }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' } as never)
+  expect((await ui.find({ type: 'Text', text: /42%/ }))?.text).toBe(' 42%')
+  expect((await ui.find({ type: 'Text', text: /tokens/ }))?.text).toContain(
+    '84.0k/200.0k tokens',
+  )
+  await ui.unmount()
+})
+
+test('on the terminal the meter sits in the status line, above the old line', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('session.usage', () => ({ value: USAGE }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>old status line</Text>
+  })
+
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const ui = await $.ui.mount({ ...BAND, surface } as never)
-    expect((await ui.find({ type: 'Text', text: /42%/ }))?.text).toBe(' 42%')
-    expect(
-      (await ui.find({ type: 'Text', text: /tokens/ }))?.text,
-    ).toContain('84.0k/200.0k tokens')
-    await ui.unmount()
-  }
+  const band = await $.ui.mount({ ...BAND, surface: 'terminal' } as never)
+  expect(await band.find({ type: 'Text', text: /42%/ })).toBeFalsy()
+  await band.unmount()
+
+  const ui = await $.ui.mount({
+    plugin: 'context-meter',
+    component: 'StatusLine',
+    surface: 'terminal',
+    props: { text: 'old', isManaged: false, isWorking: false, maxRows: 5, columns: 100 },
+  } as never)
+  expect((await ui.find({ type: 'Text', text: /84\.0k\/200\.0k/ }))?.text).toContain('42%')
+  expect(await ui.find({ type: 'Text', text: /old status line/ })).toBeTruthy()
+  await ui.unmount()
 })
 
 test('the pane lists the breakdown rows', async ($, on) => {
