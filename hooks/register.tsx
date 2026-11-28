@@ -130,7 +130,11 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const m = await read($, meter)
-    const isQuiet = e.props.hasSurvey || m === null || (await read($, isHidden))
+    const isQuiet =
+      e.surface === 'terminal' ||
+      e.props.hasSurvey ||
+      m === null ||
+      (await read($, isHidden))
 
     if (isQuiet) {
       return next(e)
@@ -142,7 +146,7 @@ export const register: Register = on => {
     const used = m.tokens === null ? '-' : fmt(m.tokens)
 
     return (
-      <Box flexDirection="row" marginTop={1}>
+      <Box flexDirection="row">
         <Text dimColor>ctx </Text>
         <Text color={levelColor(pct)}>{bar(pct, 20)}</Text>
         <Text>
@@ -228,6 +232,38 @@ export const register: Register = on => {
           <Button key="close" label="Close" onPress={() => closePane($)} />
         </Box>
         <Text dimColor>Esc or /ctx also closes this pane.</Text>
+      </Box>
+    )
+  })
+
+  // On the terminal the meter sits in the status line, right under the prompt,
+  // above whatever status line the person already has.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    const m = await read($, meter)
+    const rest = await next(e)
+
+    if (m === null || e.props.maxRows < 1) {
+      return rest
+    }
+
+    const { Box, Text } = $.ui.resolve(e)
+    const pct = m.percent ?? 0
+    const used = m.tokens === null ? '-' : fmt(m.tokens)
+
+    return (
+      <Box flexDirection="column">
+        <Box>
+          <Text wrap="truncate">
+          <Text dimColor>ctx </Text>
+          <Text color={levelColor(pct)}>{bar(pct, 20)}</Text>
+          <Text> {m.percent === null ? '--' : `${pct}%`}</Text>
+          <Text dimColor>
+            {' '}
+            {used}/{fmt(m.window)} tokens · /ctx for details
+          </Text>
+          </Text>
+        </Box>
+        {rest}
       </Box>
     )
   })
