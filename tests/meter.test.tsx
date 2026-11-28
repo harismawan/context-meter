@@ -60,6 +60,68 @@ test('on the terminal the meter sits in the status line, above the old line', as
   await ui.unmount()
 })
 
+test('each main-thread API response moves the meter before the turn ends', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('session.usage', () => ({ value: USAGE }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.step', async function* (_, e) {
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: '',
+      toolUses: [],
+      stopReason: 'tool_use',
+      // A subagent's response is its own window, far smaller than main's.
+      usage:
+        e.agentId === undefined
+          ? {
+              input_tokens: 2000,
+              cache_creation_input_tokens: 8000,
+              cache_read_input_tokens: 110_000,
+              output_tokens: 500,
+              model: 'claude-opus-5-5',
+            }
+          : {
+              input_tokens: 5000,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+              output_tokens: 10,
+              model: 'claude-haiku-5-5',
+            },
+    } as never
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const step = async (input: Parameters<typeof $.turn.step>[0]) => {
+    const stream = $.turn.step(input)
+    for await (const _ of stream) {
+      // drain the chunks so the step settles
+    }
+
+    return stream.result
+  }
+
+  const status = () =>
+    $.ui.mount({
+      plugin: 'context-meter',
+      component: 'StatusLine',
+      surface: 'terminal',
+      props: { text: null, isManaged: false, isWorking: true, maxRows: 5, columns: 100 },
+    } as never)
+
+  await step({ turnId: 't1', index: 1, model: 'opus', messageCount: 5 })
+  const ui = await status()
+  expect((await ui.find({ type: 'Text', text: /120\.0k\/200\.0k/ }))?.text).toContain('60%')
+  await ui.unmount()
+
+  // The subagent's step leaves the meter where main's put it.
+  await step({ turnId: 't2', index: 0, model: 'haiku', messageCount: 1, agentId: 'a1' })
+  const after = await status()
+  expect(await after.find({ type: 'Text', text: /120\.0k\/200\.0k/ })).toBeTruthy()
+  await after.unmount()
+})
+
 test('the pane lists the breakdown rows', async ($, on) => {
   on('command.register', () => ({ value: { command: 'ctx' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))

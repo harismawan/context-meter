@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionContextUsage } from 'claude-code'
+import type { EngineInterface, Register, SessionContextUsage, TurnUsage } from 'claude-code'
 
 import type { Breakdown, Meter } from '../types'
 
@@ -57,6 +57,31 @@ const toMeter = (c: SessionContextUsage): Meter => ({
   percent: c.percent ?? null,
 })
 
+// Stores a new reading and toasts once when it crosses WARN_AT.
+const applyMeter = async ($: EngineInterface, m: Meter) => {
+  await update($, meter, () => m)
+  const pct = m.percent ?? 0
+  if (pct >= WARN_AT && !(await read($, warned))) {
+    await update($, warned, () => true)
+    $.ui.toast(`Context ${pct}% full. Consider /compact.`)
+  }
+  if (pct < WARN_AT) {
+    await update($, warned, () => false)
+  }
+}
+
+// The same figure session.measure reports (the input side of the response),
+// computed from one step's usage so the meter moves mid-turn.
+const fromStep = (u: TurnUsage, window: number): Meter => {
+  const tokens = u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens
+
+  return {
+    tokens,
+    window,
+    percent: Math.max(0, Math.min(100, Math.round((tokens / Math.max(1, window)) * 100))),
+  }
+}
+
 const refreshBreakdown = async ($: EngineInterface) => {
   const usage = await $.session.usage({ breakdown: 'summary' })
   const b = usage.context.breakdown
@@ -76,7 +101,6 @@ const refreshBreakdown = async ($: EngineInterface) => {
       }
     : null
   await update($, breakdown, () => next)
-  await update($, meter, () => toMeter(usage.context))
 }
 
 export const register: Register = on => {
@@ -111,21 +135,29 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('context')) {
-      await update($, meter, () => toMeter(e.context))
-      const pct = e.context.percent ?? 0
-      if (pct >= WARN_AT && !(await read($, warned))) {
-        await update($, warned, () => true)
-        $.ui.toast(`Context ${pct}% full. Consider /compact.`)
-      }
-      if (pct < WARN_AT) {
-        await update($, warned, () => false)
-      }
-      if ((await read($, breakdown)) !== null) {
+      await applyMeter($, toMeter(e.context))
+      if (await read($, isOpen)) {
         await refreshBreakdown($)
       }
     }
 
     return next(e)
+  })
+
+  // session.measure fires only once a turn ends; each main-thread API response
+  // inside the turn updates the meter here, so it moves while the turn runs.
+  on('turn.step', async function* ($, e, next) {
+    const r = yield* next(e)
+
+    if (e.agentId === undefined && r.usage !== null) {
+      const window = (await read($, meter))?.window ?? (await $.session.usage()).context.window
+      await applyMeter($, fromStep(r.usage, window))
+      if (await read($, isOpen)) {
+        await refreshBreakdown($)
+      }
+    }
+
+    return r
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
