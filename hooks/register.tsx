@@ -20,8 +20,14 @@ const isOpen = atom({ plugin: 'context-meter', key: 'isOpen' } as const, false)
 
 const openPane = async ($: EngineInterface) => {
   await refreshBreakdown($)
-  await update($, isOpen, () => true)
-  await $.ui.open({ id: PANE, title: 'Context usage', closeOnEscape: true })
+  const opened = await $.ui.open({
+    id: PANE,
+    title: 'Context usage',
+    closeOnEscape: true,
+  })
+  await update($, isOpen, () => opened.isPlaced)
+
+  return opened.isPlaced ? 'Context usage pane opened.' : `Context usage pane not shown: ${opened.reason}`
 }
 
 const closePane = async ($: EngineInterface) => {
@@ -88,9 +94,11 @@ export const register: Register = on => {
   on('command.run', { command: 'ctx' }, async $ => {
     await update($, isHidden, () => false)
     const wasOpen = await read($, isOpen)
-    await (wasOpen ? closePane($) : openPane($))
+    const text = wasOpen
+      ? (await closePane($), 'Context usage pane closed.')
+      : await openPane($)
 
-    return { text: wasOpen ? 'Context usage pane closed.' : 'Context usage pane opened.' }
+    return { text }
   })
 
   on('ui.close', async ($, e, next) => {
@@ -134,7 +142,7 @@ export const register: Register = on => {
     const used = m.tokens === null ? '-' : fmt(m.tokens)
 
     return (
-      <Box flexDirection="row">
+      <Box flexDirection="row" marginTop={1}>
         <Text dimColor>ctx </Text>
         <Text color={levelColor(pct)}>{bar(pct, 20)}</Text>
         <Text>
