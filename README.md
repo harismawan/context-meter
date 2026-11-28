@@ -2,7 +2,7 @@
 
 A Claude Code mod that shows how much of the context window the current session uses.
 
-- **Meter under the prompt** (terminal): a fill bar with percent and `used/window` tokens in the status line row, above any status line you already have. Colored green / yellow (70%+) / red (90%+). Updates after every turn.
+- **Meter under the prompt** (terminal): a fill bar with percent and `used/window` tokens in the status line row, above any status line you already have. Colored green / yellow (70%+) / red (90%+). Updates after every API response, so it moves while a turn is still running.
 - **Band above the prompt** (desktop app, VS Code): the same meter with Details and Hide buttons, since the status line is terminal-only.
 - **`/ctx`**: toggles a pane with the per-category breakdown (as `/context` shows it), plus the auto-compact threshold. Close it with the Close button, Esc, or `/ctx` again.
 - **Toast** once when the context passes 80%.
