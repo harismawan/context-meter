@@ -1,0 +1,98 @@
+import { expect, test } from 'claude-code/testing'
+
+const USAGE = {
+  startedAt: 0,
+  context: { tokens: 84_000, window: 200_000, percent: 42 },
+  rateLimits: [],
+}
+
+const BAND = {
+  plugin: 'context-meter',
+  component: 'AbovePrompt',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 10,
+    columns: 100,
+  },
+} as const
+
+test('the band shows the context fill after session start', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('session.usage', () => ({ value: USAGE }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface } as never)
+    expect((await ui.find({ type: 'Text', text: /42%/ }))?.text).toBe(' 42%')
+    expect(
+      (await ui.find({ type: 'Text', text: /tokens/ }))?.text,
+    ).toContain('84.0k/200.0k tokens')
+    await ui.unmount()
+  }
+})
+
+test('the pane lists the breakdown rows', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  let closed = ''
+  on('ui.close', (_, e) => {
+    closed = e.id
+
+    return { value: undefined } as never
+  })
+  on('session.usage', (_, e) => ({
+    value: {
+      ...USAGE,
+      context: {
+        ...USAGE.context,
+        breakdown: e?.breakdown
+          ? ({
+              categories: [
+                { name: 'System prompt', tokens: 3000, color: 'promptBorder', isDeferred: false, kind: 'used' },
+                { name: 'Messages', tokens: 80_000, color: 'claude', isDeferred: false, kind: 'used' },
+                { name: 'Free space', tokens: 117_000, color: 'inactive', isDeferred: false, kind: 'free' },
+              ],
+              totalTokens: 83_000,
+              maxTokens: 200_000,
+              rawMaxTokens: 200_000,
+              percentage: 42,
+              model: 'claude-opus-5-5',
+              modelLabel: 'Opus 5.5',
+              autoCompactThreshold: 167_000,
+            } as never)
+          : undefined,
+      },
+    },
+  }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'ctx', args: '' } as never)
+
+  const ui = await $.ui.mount({
+    plugin: 'context-meter',
+    component: 'Pane',
+    requestId: 'context-meter',
+    surface: 'terminal',
+    props: {
+      title: 'Context usage',
+      isFocused: false,
+      bodyColumns: 60,
+      placement: 'dock',
+      scroll: { offset: 0, bodyRows: 20 },
+      view: {},
+    },
+  } as never)
+
+  expect((await ui.find({ type: 'Text', text: /Messages/ }))?.text).toContain('80.0k')
+  expect((await ui.find({ type: 'Text', text: /Opus 5.5/ }))?.text).toContain('42%')
+  await ui.unmount()
+
+  const out = await $.command.run({ command: 'ctx', args: '' } as never)
+  expect(closed).toBe('context-meter')
+  expect(JSON.stringify(out)).toContain('closed')
+})

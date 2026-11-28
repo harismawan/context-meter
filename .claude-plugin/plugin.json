@@ -1,0 +1,6 @@
+{
+  "name": "context-meter",
+  "version": "0.1.0",
+  "description": "Shows how much of the context window this session uses: a band above the prompt and a /ctx breakdown pane",
+  "types": "./types/index.d.ts"
+}

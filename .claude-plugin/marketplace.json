@@ -1,0 +1,6 @@
+{
+  "name": "context-meter",
+  "owner": { "name": "harismawan" },
+  "description": "Claude Code mod that shows the session's context window usage",
+  "plugins": [{ "name": "context-meter", "source": "./" }]
+}
