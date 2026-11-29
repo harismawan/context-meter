@@ -122,6 +122,90 @@ test('each main-thread API response moves the meter before the turn ends', async
   await after.unmount()
 })
 
+const STATUS = {
+  plugin: 'context-meter',
+  component: 'StatusLine',
+  surface: 'terminal',
+  props: { text: null, isManaged: false, isWorking: true, maxRows: 5, columns: 100 },
+} as const
+
+// A main-thread step that streams `pieces` text chunks of 400 characters each
+// (about 100 tokens apiece), then stops with `usage`.
+const streamingStep = (pieces: number, usage: unknown) =>
+  async function* (_: unknown, e: { turnId: string; index: number }) {
+    for (let i = 0; i < pieces; i++) {
+      yield { kind: 'text', index: 0, text: 'x'.repeat(400) } as never
+    }
+    yield { kind: 'stop', stopReason: usage ? 'end_turn' : null, usage } as never
+
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: '',
+      toolUses: [],
+      stopReason: usage ? 'end_turn' : null,
+      usage,
+    } as never
+  }
+
+test('the meter grows with an estimate while the response streams', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('session.usage', () => ({ value: USAGE }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on(
+    'turn.step',
+    streamingStep(10, {
+      input_tokens: 1000,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 90_000,
+      output_tokens: 1000,
+      model: 'claude-opus-5-5',
+    }),
+  )
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'opus', messageCount: 3 })
+  let texts = 0
+  for await (const chunk of stream) {
+    if (chunk.kind === 'text' && ++texts === 10) {
+      // 84k before the request, plus ~1000 tokens streamed so far.
+      const mid = await $.ui.mount(STATUS as never)
+      expect((await mid.find({ type: 'Text', text: /tokens/ }))?.text).toContain('~85.0k/200.0k')
+      await mid.unmount()
+    }
+  }
+  await stream.result
+
+  // The response's own figure replaces the estimate.
+  const done = await $.ui.mount(STATUS as never)
+  const line = (await done.find({ type: 'Text', text: /tokens/ }))?.text
+  expect(line).toContain('91.0k/200.0k')
+  expect(line).not.toContain('~')
+  await done.unmount()
+})
+
+test('a response that brings no usage puts the meter back where it was', async ($, on) => {
+  on('command.register', () => ({ value: { command: 'ctx' } }))
+  on('session.usage', () => ({ value: USAGE }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.step', streamingStep(10, null))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const stream = $.turn.step({ turnId: 't1', index: 0, model: 'opus', messageCount: 3 })
+  for await (const _ of stream) {
+    // drain
+  }
+  await stream.result
+
+  const ui = await $.ui.mount(STATUS as never)
+  const line = (await ui.find({ type: 'Text', text: /tokens/ }))?.text
+  expect(line).toContain('84.0k/200.0k')
+  expect(line).not.toContain('~')
+  await ui.unmount()
+})
+
 test('the pane lists the breakdown rows', async ($, on) => {
   on('command.register', () => ({ value: { command: 'ctx' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))

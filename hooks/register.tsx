@@ -1,5 +1,11 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionContextUsage, TurnUsage } from 'claude-code'
+import type {
+  EngineInterface,
+  Register,
+  SessionContextUsage,
+  TurnStepChunk,
+  TurnUsage,
+} from 'claude-code'
 
 import type { Breakdown, Meter } from '../types'
 
@@ -51,6 +57,16 @@ const bar = (pct: number, width: number): string => {
   return '█'.repeat(filled) + '░'.repeat(width - filled)
 }
 
+// The percent and token figures as shown, `~` marking a streaming estimate.
+const labels = (m: Meter): { percent: string; used: string } => {
+  const mark = m.isEstimate ? '~' : ''
+
+  return {
+    percent: m.percent === null ? '--' : `${mark}${m.percent}%`,
+    used: m.tokens === null ? '-' : `${mark}${fmt(m.tokens)}`,
+  }
+}
+
 const toMeter = (c: SessionContextUsage): Meter => ({
   tokens: c.tokens ?? null,
   window: c.window,
@@ -81,6 +97,25 @@ const fromStep = (u: TurnUsage, window: number): Meter => {
     percent: Math.max(0, Math.min(100, Math.round((tokens / Math.max(1, window)) * 100))),
   }
 }
+
+// While a response streams, about 4 characters a token, redrawn every
+// ESTIMATE_STEP tokens rather than on every chunk.
+const CHARS_PER_TOKEN = 4
+const ESTIMATE_STEP = 100
+
+const estimate = (base: Meter, streamed: number): Meter => {
+  const tokens = (base.tokens ?? 0) + streamed
+
+  return {
+    tokens,
+    window: base.window,
+    percent: Math.max(0, Math.min(100, Math.round((tokens / Math.max(1, base.window)) * 100))),
+    isEstimate: true,
+  }
+}
+
+const streamedChars = (c: TurnStepChunk): number =>
+  c.kind === 'text' || c.kind === 'thinking' ? c.text.length : c.kind === 'input' ? c.json.length : 0
 
 const refreshBreakdown = async ($: EngineInterface) => {
   const usage = await $.session.usage({ breakdown: 'summary' })
@@ -146,18 +181,47 @@ export const register: Register = on => {
 
   // session.measure fires only once a turn ends; each main-thread API response
   // inside the turn updates the meter here, so it moves while the turn runs.
+  // The API reports usage only when the response is whole, so while it streams
+  // the meter shows the last reading plus an estimate of what has streamed.
   on('turn.step', async function* ($, e, next) {
-    const r = yield* next(e)
-
-    if (e.agentId === undefined && r.usage !== null) {
-      const window = (await read($, meter))?.window ?? (await $.session.usage()).context.window
-      await applyMeter($, fromStep(r.usage, window))
-      if (await read($, isOpen)) {
-        await refreshBreakdown($)
-      }
+    if (e.agentId !== undefined) {
+      return yield* next(e)
     }
 
-    return r
+    const base = await read($, meter)
+    const stream = next(e)
+    let chars = 0
+    let shown = 0
+    let settled = false
+
+    try {
+      for await (const chunk of stream) {
+        chars += streamedChars(chunk)
+        const guess = Math.floor(chars / CHARS_PER_TOKEN)
+        if (base !== null && base.tokens !== null && guess - shown >= ESTIMATE_STEP) {
+          shown = guess
+          await update($, meter, () => estimate(base, guess))
+        }
+        yield chunk
+      }
+
+      const r = await stream.result
+      if (r.usage !== null) {
+        const window = base?.window ?? (await $.session.usage()).context.window
+        await applyMeter($, fromStep(r.usage, window))
+        settled = true
+        if (await read($, isOpen)) {
+          await refreshBreakdown($)
+        }
+      }
+
+      return r
+    } finally {
+      // No usage came back (failed, interrupted): drop the estimate.
+      if (!settled && shown > 0) {
+        await update($, meter, () => base)
+      }
+    }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -175,16 +239,12 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const open = await read($, isOpen)
     const pct = m.percent ?? 0
-    const used = m.tokens === null ? '-' : fmt(m.tokens)
+    const { percent, used } = labels(m)
 
     return (
       <Box flexDirection="row">
-        <Text dimColor>ctx </Text>
         <Text color={levelColor(pct)}>{bar(pct, 20)}</Text>
-        <Text>
-          {' '}
-          {m.percent === null ? '--' : `${pct}%`}
-        </Text>
+        <Text> {percent}</Text>
         <Text dimColor>
           {' '}
           {used}/{fmt(m.window)} tokens{' '}
@@ -280,15 +340,14 @@ export const register: Register = on => {
 
     const { Box, Text } = $.ui.resolve(e)
     const pct = m.percent ?? 0
-    const used = m.tokens === null ? '-' : fmt(m.tokens)
+    const { percent, used } = labels(m)
 
     return (
       <Box flexDirection="column">
         <Box>
           <Text wrap="truncate">
-          <Text dimColor>ctx </Text>
           <Text color={levelColor(pct)}>{bar(pct, 20)}</Text>
-          <Text> {m.percent === null ? '--' : `${pct}%`}</Text>
+          <Text> {percent}</Text>
           <Text dimColor>
             {' '}
             {used}/{fmt(m.window)} tokens · /ctx for details
